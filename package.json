@@ -1,7 +1,7 @@
 {
   "name": "@majikah/majik-bytes",
   "type": "module",
-  "description": "MajikBytes isa TypeScript utility for lossless byte ↔ media conversion. It allows you to safely and losslessly encode arbitrary data (Files, JSON, Strings, ArrayBuffers) directly into standard PNG images or structured TXT files.",
+  "description": "MajikBytes is a TypeScript utility for lossless byte conversion and portable data encoding. It preserves source types and encodes strings, JSON, binary data, Files, numbers, BigInts, and booleans as PNG, TXT, or JSON.",
   "version": "0.0.2",
   "license": "Apache-2.0",
   "author": "Zelijah",
@@ -41,11 +41,20 @@
     "url": "https://github.com/Majikah/majik-bytes/issues"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
     "build": "tsc",
-    "prepublishOnly": "npm run build"
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run build",
+    "package": "npm run build && npm version patch && git push && git push --tags",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
-    "@noble/hashes": "^2.2.0"
+    "@noble/hashes": "^2.4.0",
+    "fast-png": "^8.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.1",
+    "fflate": "^0.8.3",
+    "vitest": "^5.0.1"
   }
 }

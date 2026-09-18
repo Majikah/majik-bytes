@@ -1,38 +1,3 @@
-/**
- * MajikBytes
- * TypeScript utility class for lossless byte ↔ media conversion.
- *
- * Supported output formats (planned):
- *   • PNG  – RGB pixel encoding (alpha channel forced to 255), near-square,
- *            with length-encoded sentinel row + SHA-3-512 footer strip
- *   • WAV  – PCM audio (stub, future)
- *   • TXT  – Base-64 encoded plain text (stub, future)
- *
- * Dependencies:
- *   @noble/hashes  –  npm i @noble/hashes
- *
- * Encoding scheme (PNG):
- *   Each byte of the payload is packed into the R, G, or B channel of each
- *   pixel.  The alpha channel is ALWAYS set to 255 (fully opaque) on every
- *   pixel — this prevents any browser or canvas API from applying alpha
- *   premultiplication, which would corrupt data bytes carried in RGB.
- *
- *   3 payload bytes → 1 pixel  (R=byte[0], G=byte[1], B=byte[2], A=255)
- *
- * Image layout (rows, top → bottom):
- *   [data rows]    – RGB-packed pixels carrying the raw byte payload
- *   [sentinel row] – First pixel encodes original byte length as a big-endian
- *                    Uint32 across R/G/B/A (alpha forced 255 after write).
- *                    All remaining pixels in this row are (0, 0, 0, 255).
- *   [hash row]     – SHA-3-512 of the raw payload (64 bytes) packed as RGB,
- *                    alpha=255, zero-padded to fill the row width.
- *
- * Compression note:
- *   PNG mandates zlib/deflate (RFC 1950) inside IDAT chunks — this is
- *   non-negotiable per the PNG spec.  CompressionStream("deflate-raw") is
- *   used here and is correct.
- */
-
 import { sha3_512 } from "@noble/hashes/sha3.js";
 import {
   FileMeta,
@@ -59,29 +24,88 @@ import { MajikBytesError } from "./errors";
 import { CURRENT_VERSION, HASH_BYTE_LENGTH } from "./constants";
 import { readRGB, writeRGB } from "./png/utils";
 import { encodePNG } from "./png/encoder";
+import { readBlobAsText } from "./blob";
+import {
+  computeDimensions,
+  decodePNGToRGBA,
+  verifyPNGFooterAndHash,
+} from "./png";
+import { constantTimeEqual, constantTimeEqualStrings } from "./comparison";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// MajikBytes
-// ─────────────────────────────────────────────────────────────────────────────
-
+/**
+ * Provides lossless conversion between JavaScript values, raw bytes, and
+ * MajikBytes serialisation formats.
+ *
+ * Values are normalised into a versioned prefixed byte representation that
+ * preserves the original source type and, where applicable, file metadata.
+ *
+ * Supported source types:
+ * - `string`
+ * - `json`
+ * - `uint8array`
+ * - `arraybuffer`
+ * - `blob`
+ * - `file`
+ * - `number`
+ * - `bigint`
+ * - `boolean`
+ *
+ * Supported serialisation formats:
+ * - PNG
+ * - TXT
+ * - JSON
+ *
+ * PNG serialisation stores the prefixed payload in RGB channels, uses an
+ * opaque alpha channel, and appends metadata required to recover the original
+ * payload length and verify its SHA-3-512 digest.
+ *
+ * @example
+ * ```ts
+ * const value = await MajikBytes.create("hello");
+ *
+ * const png = await value.toPNG();
+ * const restored = await MajikBytes.fromPNG(png);
+ *
+ * console.log(restored.toString());
+ * // "hello"
+ * ```
+ */
 export class MajikBytes {
   /**
-   * Prefixed payload: [typeTag][version][...fileMeta?][...rawBytes]
-   * This is what gets encoded into PNG / TXT.
+   * Complete versioned payload including its source-type prefix and metadata.
+   *
+   * This buffer is the canonical internal representation used by all
+   * serialisation methods.
    */
   private readonly _prefixed: Uint8Array;
 
-  /** The original source type, recovered from the prefix tag. */
+  /**
+   * Identifies the original JavaScript value type stored by this instance.
+   */
   readonly sourceType: MajikBytesSourceType;
 
-  /** Prefix format version. Always 1 for now. */
+  /**
+   * Version of the prefix format used by this instance.
+   */
   readonly version: number;
 
-  /** File metadata — only present when sourceType === "file". */
+  /**
+   * Metadata associated with Blob and File sources.
+   *
+   * This property is undefined for source types that do not carry file
+   * metadata.
+   */
   readonly fileMeta?: FileMeta;
 
-  // ── Constructor (private) ─────────────────────────────────────────────────
-
+  /**
+   * Creates a MajikBytes instance from an already-prefixed payload.
+   *
+   * @param prefixed - Complete prefixed payload.
+   * @param sourceType - Original source type encoded in the payload.
+   * @param version - Prefix format version.
+   * @param fileMeta - Optional metadata associated with file-based sources.
+   * @throws {MajikBytesError} If the prefixed payload is empty.
+   */
   private constructor(
     prefixed: Uint8Array,
     sourceType: MajikBytesSourceType,
@@ -95,81 +119,151 @@ export class MajikBytes {
     this.fileMeta = fileMeta;
   }
 
-  // ── Public accessors ──────────────────────────────────────────────────────
-
-  /** Returns a defensive copy of the raw (un-prefixed) payload bytes. */
+  /**
+   * Returns a defensive copy of the original un-prefixed payload.
+   *
+   * @returns The raw payload bytes.
+   */
   get bytes(): Uint8Array {
     const { payloadOffset } = decodePrefix(this._prefixed);
     const raw = this._prefixed.subarray(payloadOffset);
     return toConcreteUint8Array(raw);
   }
 
-  /** Returns a defensive copy of the full prefixed payload. */
+  /**
+   * Returns a defensive copy of the complete versioned and prefixed payload.
+   *
+   * @returns The full prefixed payload bytes.
+   */
   get prefixedBytes(): Uint8Array {
     return toConcreteUint8Array(this._prefixed);
   }
 
-  /** Byte length of the raw (un-prefixed) payload. */
+  /**
+   * Returns the byte length of the original un-prefixed payload.
+   *
+   * @returns Number of payload bytes.
+   */
   get byteLength(): number {
     return this.bytes.byteLength;
   }
 
-  /** Byte length of the full prefixed payload. */
+  /**
+   * Returns the byte length of the complete prefixed payload.
+   *
+   * @returns Number of prefixed payload bytes.
+   */
   get prefixedByteLength(): number {
     return this._prefixed.byteLength;
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Source type identification helpers
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Determines whether the original source type was a string.
+   *
+   * @returns `true` when this instance contains a string value.
+   */
   isString(): this is MajikBytes & { sourceType: "string" } {
     return this.sourceType === "string";
   }
+
+  /**
+   * Determines whether the original source type was a JSON value.
+   *
+   * @returns `true` when this instance contains a JSON value.
+   */
   isJSON(): this is MajikBytes & { sourceType: "json" } {
     return this.sourceType === "json";
   }
+
+  /**
+   * Determines whether the original source type was a Uint8Array.
+   *
+   * @returns `true` when this instance contains a Uint8Array.
+   */
   isUint8Array(): this is MajikBytes & { sourceType: "uint8array" } {
     return this.sourceType === "uint8array";
   }
+
+  /**
+   * Determines whether the original source type was an ArrayBuffer.
+   *
+   * @returns `true` when this instance contains an ArrayBuffer.
+   */
   isArrayBuffer(): this is MajikBytes & { sourceType: "arraybuffer" } {
     return this.sourceType === "arraybuffer";
   }
+
+  /**
+   * Determines whether the original source type was a Blob.
+   *
+   * @returns `true` when this instance contains a Blob.
+   */
   isBlob(): this is MajikBytes & { sourceType: "blob" } {
     return this.sourceType === "blob";
   }
+
+  /**
+   * Determines whether the original source type was a File.
+   *
+   * @returns `true` when this instance contains a File.
+   */
   isFile(): this is MajikBytes & { sourceType: "file" } {
     return this.sourceType === "file";
   }
+
+  /**
+   * Determines whether the original source type was a number.
+   *
+   * @returns `true` when this instance contains a number.
+   */
   isNumber(): this is MajikBytes & { sourceType: "number" } {
     return this.sourceType === "number";
   }
+
+  /**
+   * Determines whether the original source type was a bigint.
+   *
+   * @returns `true` when this instance contains a bigint.
+   */
   isBigInt(): this is MajikBytes & { sourceType: "bigint" } {
     return this.sourceType === "bigint";
   }
+
+  /**
+   * Determines whether the original source type was a boolean.
+   *
+   * @returns `true` when this instance contains a boolean.
+   */
   isBoolean(): this is MajikBytes & { sourceType: "boolean" } {
     return this.sourceType === "boolean";
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Transformer methods — restore to original type
-  // ─────────────────────────────────────────────────────────────────────────
-
   /**
-   * Restores the original value as its source type.
-   * Throws MajikBytesError with code "TYPE_MISMATCH" if the stored type does
-   * not match the requested restore method.
+   * Restores the original value as a string.
+   *
+   * @returns The original string value.
+   * @throws {MajikBytesError} If the stored source type is not `string`.
    */
-
   toString(): string {
     this._assertType("string", "toString");
     return new TextDecoder().decode(this.bytes);
   }
 
+  /**
+   * Alias for {@link toString}.
+   *
+   * @returns The original string value.
+   * @throws {MajikBytesError} If the stored source type is not `string`.
+   */
   toStringValue(): string {
     return this.toString();
   }
 
+  /**
+   * Serialises the complete prefixed payload into the MajikBytes JSON format.
+   *
+   * @returns An object containing the base64-encoded payload and its byte length.
+   */
   toJSON(): MajikBytesJSON {
     return {
       data: uint8ToBase64(this._prefixed),
@@ -177,7 +271,14 @@ export class MajikBytes {
     };
   }
 
-  /** Restores a JSON-serialisable value. */
+  /**
+   * Restores the original JSON-serialisable value.
+   *
+   * @template T Expected restored value type.
+   * @returns The parsed JSON value.
+   * @throws {MajikBytesError} If the stored source type is not `json` or the
+   * stored JSON cannot be parsed.
+   */
   toJSONValue<T = unknown>(): T {
     this._assertType("json", "toJSONValue");
     const text = new TextDecoder().decode(this.bytes);
@@ -191,16 +292,34 @@ export class MajikBytes {
     }
   }
 
+  /**
+   * Restores the original value as a Uint8Array.
+   *
+   * @returns The original byte sequence.
+   * @throws {MajikBytesError} If the stored source type is not `uint8array`.
+   */
   toUint8Array(): Uint8Array {
     this._assertType("uint8array", "toUint8Array");
     return this.bytes;
   }
 
+  /**
+   * Restores the original value as an ArrayBuffer.
+   *
+   * @returns The original byte sequence as an ArrayBuffer.
+   * @throws {MajikBytesError} If the stored source type is not `arraybuffer`.
+   */
   toArrayBuffer(): ArrayBuffer {
     this._assertType("arraybuffer", "toArrayBuffer");
     return this.bytes.buffer as ArrayBuffer;
   }
 
+  /**
+   * Restores the original value as a generic binary Blob.
+   *
+   * @returns A Blob containing the original bytes.
+   * @throws {MajikBytesError} If the stored source type is not `blob`.
+   */
   toBlob(): Blob {
     this._assertType("blob", "toBlob");
     return new Blob([this.bytes as BlobPart], {
@@ -208,6 +327,15 @@ export class MajikBytes {
     });
   }
 
+  /**
+   * Restores the original value as a File.
+   *
+   * The original filename and MIME type are restored when file metadata is
+   * available.
+   *
+   * @returns A File containing the original bytes and metadata.
+   * @throws {MajikBytesError} If the stored source type is not `file`.
+   */
   toFile(): File {
     this._assertType("file", "toFile");
     const filename = this.fileMeta?.filename ?? "blob";
@@ -215,6 +343,13 @@ export class MajikBytes {
     return new File([this.bytes as BlobPart], filename, { type: mimetype });
   }
 
+  /**
+   * Restores the original value as a finite number.
+   *
+   * @returns The original number value.
+   * @throws {MajikBytesError} If the stored source type is not `number` or the
+   * stored value is not a finite number.
+   */
   toNumber(): number {
     this._assertType("number", "toNumber");
     const n = Number(new TextDecoder().decode(this.bytes));
@@ -227,6 +362,13 @@ export class MajikBytes {
     return n;
   }
 
+  /**
+   * Restores the original value as a bigint.
+   *
+   * @returns The original bigint value.
+   * @throws {MajikBytesError} If the stored source type is not `bigint` or the
+   * stored value cannot be parsed as a bigint.
+   */
   toBigInt(): bigint {
     this._assertType("bigint", "toBigInt");
     try {
@@ -239,14 +381,25 @@ export class MajikBytes {
     }
   }
 
+  /**
+   * Restores the original value as a boolean.
+   *
+   * @returns The original boolean value.
+   * @throws {MajikBytesError} If the stored source type is not `boolean`.
+   */
   toBoolean(): boolean {
     this._assertType("boolean", "toBoolean");
     return new TextDecoder().decode(this.bytes) === "true";
   }
 
   /**
-   * Restores the value as its original type without needing to know what
-   * it was. Returns `unknown` — caller can narrow with the `is*()` guards.
+   * Restores the original value without requiring the caller to know its type.
+   *
+   * Use the {@link isString}, {@link isJSON}, {@link isUint8Array},
+   * {@link isArrayBuffer}, {@link isBlob}, {@link isFile}, {@link isNumber},
+   * {@link isBigInt}, and {@link isBoolean} guards to narrow the result.
+   *
+   * @returns The restored original value.
    */
   async restore(): Promise<unknown> {
     switch (this.sourceType) {
@@ -271,10 +424,14 @@ export class MajikBytes {
     }
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Static factory
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Creates a MajikBytes instance from a supported input value.
+   *
+   * @param input - Value to normalise and store.
+   * @returns A new MajikBytes instance.
+   * @throws {MajikBytesError} If the input is unsupported or cannot be
+   * serialised.
+   */
   static async create(input: unknown): Promise<MajikBytes> {
     assertDefined(input, "MajikBytes.create input");
     const { prefixed, sourceType, fileMeta } =
@@ -283,10 +440,14 @@ export class MajikBytes {
     return new MajikBytes(prefixed, sourceType, CURRENT_VERSION, fileMeta);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Serialisation — JSON
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Restores a MajikBytes instance from its JSON representation.
+   *
+   * @param json - JSON-compatible MajikBytes representation.
+   * @returns A restored MajikBytes instance.
+   * @throws {MajikBytesError} If the structure, length, or encoded payload is
+   * invalid.
+   */
   static fromJSON(json: unknown): MajikBytes {
     assertPlainObject(json, "MajikBytes.fromJSON");
     const obj = json as Record<string, unknown>;
@@ -308,20 +469,14 @@ export class MajikBytes {
     return new MajikBytes(prefixed, sourceType, version, fileMeta);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Serialisation — PNG
-  // ─────────────────────────────────────────────────────────────────────────
-
   /**
-   * Encodes the prefixed payload into a lossless RGBA PNG.
+   * Encodes the prefixed payload as a lossless PNG image.
    *
-   * Encoding: 3 payload bytes per pixel (R, G, B). Alpha is always 255.
+   * The payload is packed into RGB channels with an opaque alpha channel.
+   * Additional rows store the payload length and a SHA-3-512 integrity digest.
    *
-   * Image layout (rows, top → bottom):
-   *   [data rows]    – RGB-packed pixels carrying the prefixed payload
-   *   [sentinel row] – First pixel R/G/B encodes payload length (big-endian
-   *                    24-bit, max ~16 MB). Alpha = 255. Rest of row = 0.
-   *   [hash row]     – SHA-3-512 of the prefixed payload, RGB-packed, alpha=255.
+   * @returns A PNG Blob containing the encoded payload.
+   * @throws {MajikBytesError} If PNG encoding fails.
    */
   async toPNG(): Promise<Blob> {
     const payload = this._prefixed;
@@ -334,20 +489,16 @@ export class MajikBytes {
     const rgbaBuf = new ArrayBuffer(width * totalHeight * 4);
     const rgba = new Uint8Array(rgbaBuf) as Uint8Array;
 
-    // Pre-fill alpha = 255 for every pixel
     for (let i = 3; i < rgba.byteLength; i += 4) rgba[i] = 255;
 
-    // Data rows
     writeRGB(rgba, payload, 0);
 
-    // Sentinel row — length packed into R, G, B of first pixel
     const sentinelRowStart = height * rowBytes;
     rgba[sentinelRowStart] = (payload.byteLength >> 16) & 0xff;
     rgba[sentinelRowStart + 1] = (payload.byteLength >> 8) & 0xff;
     rgba[sentinelRowStart + 2] = payload.byteLength & 0xff;
     rgba[sentinelRowStart + 3] = 255;
 
-    // Hash row
     const hashRowStart = (height + 1) * rowBytes;
     const hashRowPixels = new Uint8Array(rgba.buffer, hashRowStart, rowBytes);
     writeRGB(hashRowPixels, hash, 0);
@@ -357,8 +508,16 @@ export class MajikBytes {
   }
 
   /**
-   * Decodes a PNG Blob previously produced by {@link toPNG} back into a
-   * MajikBytes instance, restoring sourceType and fileMeta from the prefix.
+   * Restores a MajikBytes instance from a PNG previously produced by
+   * {@link toPNG}.
+   *
+   * The payload length and SHA-3-512 digest are validated before the payload
+   * is accepted.
+   *
+   * @param blob - PNG Blob containing a MajikBytes payload.
+   * @returns A restored MajikBytes instance.
+   * @throws {MajikBytesError} If the PNG structure, payload, or integrity hash
+   * is invalid.
    */
   static async fromPNG(blob: Blob): Promise<MajikBytes> {
     const { rgba, width, height } = await MajikBytes._decodePNGToRGBA(blob);
@@ -372,7 +531,6 @@ export class MajikBytes {
 
     const rowBytes = width * 4;
 
-    // Locate sentinel row
     let sentinelRow = -1;
     let originalLength = 0;
 
@@ -419,7 +577,6 @@ export class MajikBytes {
       );
     }
 
-    // Extract stored hash
     const hashRowStart = hashRowIndex * rowBytes;
     const hashRowPixels = new Uint8Array(
       rgba.buffer,
@@ -428,10 +585,8 @@ export class MajikBytes {
     );
     const storedHash = readRGB(hashRowPixels, 0, HASH_BYTE_LENGTH);
 
-    // Extract prefixed payload
     const prefixed = readRGB(rgba, 0, originalLength);
 
-    // Verify hash
     const digest = sha3_512(prefixed);
     if (!MajikBytes._constantTimeEqual(digest, storedHash)) {
       throw new MajikBytesError(
@@ -444,19 +599,13 @@ export class MajikBytes {
     return new MajikBytes(prefixed, sourceType, version, fileMeta);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Serialisation — TXT
-  // ─────────────────────────────────────────────────────────────────────────
-
   /**
-   * Encodes the prefixed payload as a base-64 text file.
+   * Encodes the prefixed payload as a base64 text representation.
    *
-   * TXT file layout (plain text):
-   *   Line 1: "MAJIKBYTES:v{version}"          — magic header
-   *   Line 2: base-64 encoded prefixed payload  — the data
-   *   Line 3: hex-encoded SHA-3-512 of the prefixed payload  — integrity check
+   * The resulting text contains the format version, encoded payload, and
+   * SHA-3-512 integrity digest.
    *
-   * Returns a Blob with mime type "text/plain".
+   * @returns A text Blob containing the encoded payload.
    */
   async toTXT(): Promise<Blob> {
     const payload = this._prefixed;
@@ -470,8 +619,13 @@ export class MajikBytes {
   }
 
   /**
-   * Decodes a TXT Blob previously produced by {@link toTXT} back into a
-   * MajikBytes instance, restoring sourceType and fileMeta from the prefix.
+   * Restores a MajikBytes instance from a TXT file previously produced by
+   * {@link toTXT}.
+   *
+   * @param blob - TXT Blob containing a MajikBytes payload.
+   * @returns A restored MajikBytes instance.
+   * @throws {MajikBytesError} If the header, payload encoding, or integrity
+   * digest is invalid.
    */
   static async fromTXT(blob: Blob): Promise<MajikBytes> {
     const text = await MajikBytes._readBlobAsText(blob);
@@ -484,7 +638,6 @@ export class MajikBytes {
       );
     }
 
-    // Validate magic header
     const magic = lines[0]!.trim();
     if (!magic.startsWith("MAJIKBYTES:v")) {
       throw new MajikBytesError(
@@ -501,7 +654,6 @@ export class MajikBytes {
       );
     }
 
-    // Decode payload
     const b64Line = lines[1]!.trim();
     const hashLine = lines[2]!.trim();
 
@@ -515,7 +667,6 @@ export class MajikBytes {
       );
     }
 
-    // Verify hash
     const digest = sha3_512(prefixed);
     const digestHex = uint8ToHex(digest);
 
@@ -530,10 +681,15 @@ export class MajikBytes {
     return new MajikBytes(prefixed, sourceType, version, fileMeta);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Validation
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Validates whether a PNG contains a structurally valid MajikBytes payload.
+   *
+   * The PNG MIME type, minimum structure, payload length metadata, and
+   * SHA-3-512 digest are checked.
+   *
+   * @param blob - PNG Blob or File to validate.
+   * @returns Validation status and a human-readable diagnostic message.
+   */
   static async isValidPNG(
     blob: Blob | File,
   ): Promise<MajikBytesValidationResult> {
@@ -543,14 +699,17 @@ export class MajikBytes {
         message: "Invalid MIME type. Expected 'image/png'.",
       };
     }
+
     try {
       const { rgba, width, height } = await MajikBytes._decodePNGToRGBA(blob);
+
       if (height < 3) {
         return {
           isValid: false,
           message: "PNG is too short to contain data, sentinel, and hash rows.",
         };
       }
+
       return MajikBytes._verifyPNGFooterAndHash(rgba, width, height);
     } catch (err) {
       return {
@@ -560,6 +719,12 @@ export class MajikBytes {
     }
   }
 
+  /**
+   * Validates whether a TXT file contains a valid MajikBytes payload.
+   *
+   * @param blob - TXT Blob or File to validate.
+   * @returns Validation status and a human-readable diagnostic message.
+   */
   static async isValidTXT(
     blob: Blob | File,
   ): Promise<MajikBytesValidationResult> {
@@ -574,181 +739,86 @@ export class MajikBytes {
     }
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Dimension helper
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Computes the PNG dimensions required to store a payload.
+   *
+   * @param byteCount - Number of payload bytes.
+   * @returns Calculated PNG width and data-row height.
+   */
   static _computeDimensions(byteCount: number): PNGDimensions {
-    if (byteCount <= 0) {
-      throw new MajikBytesError(
-        "Cannot compute dimensions for empty byte array",
-        "INVALID_INPUT",
-      );
-    }
-    const requiredPixels = Math.ceil(byteCount / 3);
-
-    // Calculate a square-ish width, but force it to be at least 22 pixels
-    // so the 64-byte SHA-3-512 hash can safely fit in the final hash row.
-    let width = Math.ceil(Math.sqrt(requiredPixels));
-    if (width < 22) {
-      width = 22;
-    }
-
-    const dataRows = Math.ceil(requiredPixels / width);
-    const dataPixels = width * dataRows;
-
-    return { width, height: dataRows, dataPixels, dataRows };
+    return computeDimensions(byteCount);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Private – PNG validation helper
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Validates the PNG footer metadata and payload integrity hash.
+   *
+   * @param rgba - Decoded RGBA pixel data.
+   * @param width - PNG width in pixels.
+   * @param height - PNG height in pixels.
+   * @returns Validation status and diagnostic information.
+   */
   private static _verifyPNGFooterAndHash(
     rgba: Uint8Array,
     width: number,
     height: number,
   ): MajikBytesValidationResult {
-    const rowBytes = width * 4;
-    let sentinelRow = -1;
-    let originalLength = 0;
-
-    for (let y = height - 2; y >= 0; y--) {
-      const rowStart = y * rowBytes;
-      const possibleLength =
-        (rgba[rowStart] << 16) | (rgba[rowStart + 1] << 8) | rgba[rowStart + 2];
-
-      if (possibleLength === 0) continue;
-
-      let isSentinel = true;
-      for (let i = 4; i < rowBytes; i += 4) {
-        if (
-          rgba[rowStart + i] !== 0 ||
-          rgba[rowStart + i + 1] !== 0 ||
-          rgba[rowStart + i + 2] !== 0
-        ) {
-          isSentinel = false;
-          break;
-        }
-      }
-
-      if (isSentinel) {
-        sentinelRow = y;
-        originalLength = possibleLength;
-        break;
-      }
-    }
-
-    if (sentinelRow === -1) {
-      return {
-        isValid: false,
-        message:
-          "Sentinel row not found. Image was not produced by MajikBytes.",
-      };
-    }
-
-    const hashRowIndex = sentinelRow + 1;
-    if (hashRowIndex >= height)
-      return { isValid: false, message: "Hash row is missing." };
-
-    const hashRowStart = hashRowIndex * rowBytes;
-    if (hashRowStart + rowBytes > rgba.byteLength)
-      return { isValid: false, message: "Hash row is truncated." };
-
-    const hashRowPixels = new Uint8Array(
-      rgba.buffer,
-      rgba.byteOffset + hashRowStart,
-      rowBytes,
-    );
-    const storedHash = readRGB(hashRowPixels, 0, HASH_BYTE_LENGTH);
-    const payloadBytes = readRGB(rgba, 0, originalLength);
-    const digest = sha3_512(payloadBytes);
-
-    if (!MajikBytes._constantTimeEqual(digest, storedHash)) {
-      return {
-        isValid: false,
-        message: "SHA-3-512 hash mismatch. Payload may be corrupt or tampered.",
-      };
-    }
-    return { isValid: true, message: "Valid MajikBytes PNG." };
+    return verifyPNGFooterAndHash(rgba, width, height);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Private – PNG RGBA decoder
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Decodes PNG binary data into RGBA pixels and image dimensions.
+   *
+   * @param blob - PNG Blob to decode.
+   * @returns Decoded RGBA pixels and image dimensions.
+   */
   private static async _decodePNGToRGBA(
     blob: Blob,
   ): Promise<{ rgba: Uint8Array; width: number; height: number }> {
-    const bitmap = await createImageBitmap(blob, {
-      colorSpaceConversion: "none",
-      premultiplyAlpha: "none",
-    });
-    const { width, height } = bitmap;
-    const canvas = new OffscreenCanvas(width, height);
-    const ctx = canvas.getContext("2d", {
-      willReadFrequently: true,
-      colorSpace: "srgb",
-    });
-
-    if (!ctx) {
-      throw new MajikBytesError(
-        "_decodePNGToRGBA: could not acquire 2D context from OffscreenCanvas",
-        "INVALID_INPUT",
-      );
-    }
-
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close();
-
-    const imageData = ctx.getImageData(0, 0, width, height);
-    return {
-      rgba: toConcreteUint8Array(new Uint8Array(imageData.data.buffer)),
-      width,
-      height,
-    };
+    return await decodePNGToRGBA(blob);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Private – TXT helper
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Reads a Blob as UTF-8 text.
+   *
+   * @param blob - Blob to read.
+   * @returns Blob contents as a string.
+   */
   private static async _readBlobAsText(blob: Blob): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () =>
-        reject(
-          new MajikBytesError("fromTXT: failed to read blob", "INVALID_INPUT"),
-        );
-      reader.readAsText(blob);
-    });
+    return await readBlobAsText(blob);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Private – comparison helpers
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Compares two byte arrays using a constant-time comparison.
+   *
+   * @param a - First byte array.
+   * @param b - Second byte array.
+   * @returns `true` when both arrays contain the same bytes.
+   */
   private static _constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-    if (a.byteLength !== b.byteLength) return false;
-    let diff = 0;
-    for (let i = 0; i < a.byteLength; i++) diff |= a[i] ^ b[i];
-    return diff === 0;
+    return constantTimeEqual(a, b);
   }
 
-  /** Constant-time string comparison for hex digests. */
+  /**
+   * Compares two strings using a constant-time comparison.
+   *
+   * Used for comparing encoded integrity digests.
+   *
+   * @param a - First string.
+   * @param b - Second string.
+   * @returns `true` when both strings are equal.
+   */
   private static _constantTimeEqualStrings(a: string, b: string): boolean {
-    if (a.length !== b.length) return false;
-    let diff = 0;
-    for (let i = 0; i < a.length; i++)
-      diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-    return diff === 0;
+    return constantTimeEqualStrings(a, b);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Private – type assertion
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Asserts that the stored source type matches the type required by a
+   * conversion method.
+   *
+   * @param expected - Required source type.
+   * @param method - Name of the method performing the assertion.
+   * @throws {MajikBytesError} If the stored source type does not match.
+   */
   private _assertType(expected: MajikBytesSourceType, method: string): void {
     if (this.sourceType !== expected) {
       throw new MajikBytesError(
@@ -758,21 +828,25 @@ export class MajikBytes {
     }
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Private – input normalisation
-  // ─────────────────────────────────────────────────────────────────────────
-
+  /**
+   * Normalises a supported JavaScript value into the internal prefixed
+   * payload representation.
+   *
+   * @param input - Value to normalise.
+   * @returns Prefixed payload, source type, and optional file metadata.
+   * @throws {MajikBytesError} If the input type is unsupported or cannot be
+   * serialised.
+   */
   private static async _normalise(input: unknown): Promise<PrefixedPayload> {
     const enc = new TextEncoder();
 
-    // Uint8Array
     if (input instanceof Uint8Array) {
       return {
         prefixed: encodePrefix(toConcreteUint8Array(input), "uint8array"),
         sourceType: "uint8array",
       };
     }
-    // ArrayBuffer
+
     if (input instanceof ArrayBuffer) {
       return {
         prefixed: encodePrefix(
@@ -782,46 +856,51 @@ export class MajikBytes {
         sourceType: "arraybuffer",
       };
     }
-    // Other ArrayBufferViews
+
     if (ArrayBuffer.isView(input)) {
       const v = input as ArrayBufferView;
       const raw = toConcreteUint8Array(
         new Uint8Array(v.buffer as ArrayBuffer, v.byteOffset, v.byteLength),
       );
+
       return {
         prefixed: encodePrefix(raw, "arraybuffer"),
         sourceType: "arraybuffer",
       };
     }
-    // File (must come before Blob — File extends Blob)
+
     if (typeof File !== "undefined" && input instanceof File) {
       const ab = await input.arrayBuffer();
       const raw = toConcreteUint8Array(new Uint8Array(ab));
+
       const meta: FileMeta = {
         filename: input.name || "blob",
         mimetype: input.type || "application/octet-stream",
       };
+
       return {
         prefixed: encodePrefix(raw, "file", meta),
         sourceType: "file",
         fileMeta: meta,
       };
     }
-    // Blob
+
     if (input instanceof Blob) {
       const ab = await input.arrayBuffer();
       const raw = toConcreteUint8Array(new Uint8Array(ab));
+
       const meta: FileMeta = {
         filename: "blob",
         mimetype: input.type || "application/octet-stream",
       };
+
       return {
         prefixed: encodePrefix(raw, "blob", meta),
         sourceType: "blob",
         fileMeta: meta,
       };
     }
-    // String
+
     if (typeof input === "string") {
       return {
         prefixed: encodePrefix(
@@ -831,7 +910,7 @@ export class MajikBytes {
         sourceType: "string",
       };
     }
-    // Number
+
     if (typeof input === "number") {
       if (!Number.isFinite(input)) {
         throw new MajikBytesError(
@@ -839,6 +918,7 @@ export class MajikBytes {
           "INVALID_INPUT",
         );
       }
+
       return {
         prefixed: encodePrefix(
           toConcreteUint8Array(enc.encode(String(input))),
@@ -847,7 +927,7 @@ export class MajikBytes {
         sourceType: "number",
       };
     }
-    // BigInt
+
     if (typeof input === "bigint") {
       return {
         prefixed: encodePrefix(
@@ -857,7 +937,7 @@ export class MajikBytes {
         sourceType: "bigint",
       };
     }
-    // Boolean
+
     if (typeof input === "boolean") {
       return {
         prefixed: encodePrefix(
@@ -867,9 +947,10 @@ export class MajikBytes {
         sourceType: "boolean",
       };
     }
-    // JSON object / array
+
     if (typeof input === "object" && input !== null) {
       let serialised: string;
+
       try {
         serialised = JSON.stringify(input);
       } catch (err) {
@@ -878,6 +959,7 @@ export class MajikBytes {
           "INVALID_INPUT",
         );
       }
+
       return {
         prefixed: encodePrefix(
           toConcreteUint8Array(enc.encode(serialised)),
@@ -894,5 +976,8 @@ export class MajikBytes {
   }
 }
 
-// Keep reference to HASH_BYTE_LENGTH used in decoder
-void HASH_BYTE_LENGTH;
+// Freeze static methods
+Object.freeze(MajikBytes);
+
+// Freeze instance methods
+Object.freeze(MajikBytes.prototype);

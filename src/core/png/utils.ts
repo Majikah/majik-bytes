@@ -2,8 +2,6 @@
 // Helpers – RGB pixel packing
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { MajikBytesError } from "../errors";
-
 /**
  * Writes `src` bytes into `dest` starting at pixel `pixelOffset`.
  * Packs 3 bytes per pixel into R, G, B. Alpha is left untouched (caller

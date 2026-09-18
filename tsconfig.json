@@ -11,8 +11,8 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
+    "types": ["vitest/globals", "node"]
   },
-
   "include": ["src/**/*", "src"],
   "exclude": ["demo", "node_modules", "dist"]
 }
