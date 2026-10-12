@@ -6,7 +6,7 @@ import {
   MajikBytesValidationResult,
   PNGDimensions,
   PrefixedPayload,
-} from "./types";
+} from "./types.js";
 import {
   assertDefined,
   assertNonEmpty,
@@ -19,18 +19,18 @@ import {
   toConcreteUint8Array,
   uint8ToBase64,
   uint8ToHex,
-} from "./utils";
-import { MajikBytesError } from "./errors";
-import { CURRENT_VERSION, HASH_BYTE_LENGTH } from "./constants";
-import { readRGB, writeRGB } from "./png/utils";
-import { encodePNG } from "./png/encoder";
-import { readBlobAsText } from "./blob";
+} from "./utils.js";
+import { MajikBytesError } from "./errors.js";
+import { CURRENT_VERSION, HASH_BYTE_LENGTH } from "./constants.js";
+import { readRGB, writeRGB } from "./png/utils.js";
+import { encodePNG } from "./png/encoder.js";
+import { readBlobAsText } from "./blob.js";
 import {
   computeDimensions,
   decodePNGToRGBA,
   verifyPNGFooterAndHash,
-} from "./png";
-import { constantTimeEqual, constantTimeEqualStrings } from "./comparison";
+} from "./png/index.js";
+import { constantTimeEqual, constantTimeEqualStrings } from "./comparison.js";
 
 /**
  * Provides lossless conversion between JavaScript values, raw bytes, and

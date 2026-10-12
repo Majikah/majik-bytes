@@ -1,5 +1,5 @@
-import { concatBuffers } from "../utils";
-import { adler32, crc32 } from "./utils";
+import { concatBuffers } from "../utils.js";
+import { adler32, crc32 } from "./utils.js";
 
 /**
  * Encodes raw RGBA pixel data into a PNG byte sequence.

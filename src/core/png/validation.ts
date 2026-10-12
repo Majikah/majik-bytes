@@ -2,11 +2,11 @@
 
 import { sha3_512 } from "@noble/hashes/sha3.js";
 
-import type { MajikBytesValidationResult } from "../types";
+import type { MajikBytesValidationResult } from "../types.js";
 
-import { HASH_BYTE_LENGTH } from "../constants";
-import { readRGB } from "./utils";
-import { constantTimeEqual } from "../comparison";
+import { HASH_BYTE_LENGTH } from "../constants.js";
+import { readRGB } from "./utils.js";
+import { constantTimeEqual } from "../comparison.js";
 
 /**
  * Verifies the MajikBytes PNG sentinel row and SHA-3-512 hash row.

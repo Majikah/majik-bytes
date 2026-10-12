@@ -3,9 +3,9 @@ import {
   PREFIX_BASE_LENGTH,
   TAG_TO_TYPE,
   TYPE_TAG,
-} from "./constants";
-import { MajikBytesError } from "./errors";
-import { FileMeta, MajikBytesSourceType } from "./types";
+} from "./constants.js";
+import { MajikBytesError } from "./errors.js";
+import { FileMeta, MajikBytesSourceType } from "./types.js";
 
 /**
  * Result of decoding a MajikBytes payload prefix.

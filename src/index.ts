@@ -1,9 +1,9 @@
-export * from "./core/majik-bytes";
+export * from "./core/majik-bytes.js";
 
-export type * from "./core/types";
+export type * from "./core/types.js";
 
-export * from "./core/errors";
-export * from "./core/constants";
-export * from "./core/comparison";
-export * from "./core/png";
-export * from "./core/blob";
+export * from "./core/errors.js";
+export * from "./core/constants.js";
+export * from "./core/comparison.js";
+export * from "./core/png/index.js";
+export * from "./core/blob.js";

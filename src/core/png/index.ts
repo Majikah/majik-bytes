@@ -1,5 +1,9 @@
-export * from "./encoder";
-export * from "./decoder";
-export * from "./dimensions";
-export * from "./utils";
-export * from "./validation";
+
+
+
+
+export * from "./encoder.js";
+export * from "./decoder.js";
+export * from "./dimensions.js";
+export * from "./utils.js";
+export * from "./validation.js";

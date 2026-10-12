@@ -1,7 +1,7 @@
 // src/core/png/dimensions.ts
 
-import type { PNGDimensions } from "../types";
-import { MajikBytesError } from "../errors";
+import type { PNGDimensions } from "../types.js";
+import { MajikBytesError } from "../errors.js";
 
 /**
  * Computes the PNG dimensions required to encode a payload.

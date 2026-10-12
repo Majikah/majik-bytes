@@ -1,4 +1,4 @@
-import { MajikBytesError } from "./errors";
+import { MajikBytesError } from "./errors.js";
 
 /**
  * Reads a Blob as UTF-8 text using the browser's FileReader API.

@@ -1,4 +1,4 @@
-import { MajikBytesSourceType } from "./types";
+import { MajikBytesSourceType } from "./types.js";
 
 /**
  * Length of a SHA-3-512 digest in bytes.

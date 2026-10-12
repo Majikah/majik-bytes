@@ -1,7 +1,7 @@
 // src/core/png/decoder.ts
 
-import { MajikBytesError } from "../errors";
-import { toConcreteUint8Array } from "../utils";
+import { MajikBytesError } from "../errors.js";
+import { toConcreteUint8Array } from "../utils.js";
 import { decode as decodePNG } from "fast-png";
 
 /**
