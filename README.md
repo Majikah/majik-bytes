@@ -1,6 +1,6 @@
 # MajikBytes
 
-[![Developed by Zelijah](https://img.shields.io/badge/Developed%20by-Zelijah-red?logo=github\&logoColor=white)](https://thezelijah.world) ![GitHub Sponsors](https://img.shields.io/github/sponsors/jedlsf?style=plastic\&label=Sponsors\&link=https%3A%2F%2Fgithub.com%2Fsponsors%2Fjedlsf)
+[![Developed by Zelijah](https://img.shields.io/badge/Developed%20by-Zelijah-red?logo=github&logoColor=white&style=for-the-badge)](https://thezelijah.world) ![GitHub Sponsors](https://img.shields.io/github/sponsors/jedlsf?style=for-the-badge&label=Sponsors&link=https%3A%2F%2Fgithub.com%2Fsponsors%2Fjedlsf)
 
 **MajikBytes** is a TypeScript utility for lossless conversion between JavaScript values, raw bytes, and portable media representations.
 
@@ -818,9 +818,11 @@ Developed by **Josef Elijah Fabian (Zelijah)** | [Majikah Solutions OPC](https:/
 
 **Developer**: [Josef Elijah Fabian](https://github.com/jedlsf)
 
-**GitHub**: https://github.com/Majikah
+**GitHub**: [https://github.com/Majikah](https://github.com/Majikah)
 
-**Project Repository**: https://github.com/Majikah/majik-signature
+**Project Repository**: [https://github.com/Majikah/majik-bytes](https://github.com/Majikah/majik-bytes)
+
+
 
 ---
 
