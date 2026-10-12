@@ -2,7 +2,7 @@
   "name": "@majikah/majik-bytes",
   "type": "module",
   "description": "MajikBytes is a TypeScript utility for lossless byte conversion and portable data encoding. It preserves source types and encodes strings, JSON, binary data, Files, numbers, BigInts, and booleans as PNG, TXT, or JSON.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "Apache-2.0",
   "author": "Zelijah",
   "main": "./dist/index.js",
